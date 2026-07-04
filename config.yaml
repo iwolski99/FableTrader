@@ -1,0 +1,162 @@
+# =============================================================================
+# FableTrader — Master Configuration
+# =============================================================================
+# Single source of truth for every threshold in the system.
+#
+# IMPORTANT: everything under `risk:` is frozen at bot startup (loaded into an
+# immutable structure by core/config.py). The running process CANNOT loosen
+# risk limits — changing them requires an edit here plus a full restart.
+# =============================================================================
+
+meta:
+  project: FableTrader
+  version: 0.1.0
+  base_currency: USD
+  timezone: America/New_York
+
+# -----------------------------------------------------------------------------
+# Data layer: SQLite + flat Parquet only. No external DB for v1.
+# -----------------------------------------------------------------------------
+data:
+  sqlite_path: data/fabletrader.db          # trades, decisions, equity, state
+  parquet_dir: data/parquet                 # OHLCV bars, universe snapshots
+  log_dir: logs                             # JSON-lines decision journal
+  min_history_years: 10                     # backtests refuse shorter samples
+  require_delisted: true                    # dataset must include delisted
+                                            # tickers (survivorship-bias guard)
+
+# -----------------------------------------------------------------------------
+# Universe Builder — liquid US equities only
+# -----------------------------------------------------------------------------
+universe:
+  min_price: 5.00                           # USD; no sub-$5 names
+  min_adv_usd: 20_000_000                   # 20-day average daily dollar volume
+  max_avg_spread_pct: 0.15                  # average bid/ask spread, percent
+  exclude_hard_to_borrow: true              # drop names failing borrow check;
+                                            # we never short what we can't
+                                            # reliably borrow via API
+  adv_lookback_days: 20
+  spread_lookback_days: 20
+
+# -----------------------------------------------------------------------------
+# Backtest engine — brutal realism, no exceptions
+# -----------------------------------------------------------------------------
+backtest:
+  slippage_base_bps: 3.0                    # paid on every fill
+  slippage_per_pct_adv_bps: 5.0             # +5bps per 1% of ADV traded
+  borrow_cost_annual_pct_min: 2.0           # short borrow drag, annualized
+  borrow_cost_annual_pct_max: 4.0
+  latency_ms: 150                           # assumed market-order fill delay
+  walk_forward:
+    min_folds: 3                            # minimum validation periods
+    train_years: 6
+    test_years: 1                           # 6+1 rolling => 4 OOS folds
+                                            # inside a 10-year sample
+    # Hyperparameters are fixed BEFORE the walk-forward run. In-sample
+    # optimization inside a fold is a protocol violation, not a knob.
+  ml_gate:
+    # A non-linear model is only accepted if it beats the linear benchmark
+    # by this Sharpe margin AND with lower variance of fold Sharpes.
+    min_sharpe_improvement: 0.2
+
+# -----------------------------------------------------------------------------
+# Edge decay / paper-trade validation
+# -----------------------------------------------------------------------------
+edge_decay:
+  paper_trade_days: 90                      # mandatory paper period
+  min_live_to_backtest_sharpe_ratio: 0.5    # below this → auto-retire
+  post_mortem_dir: research/dead_strategies
+
+# -----------------------------------------------------------------------------
+# Strategies — EXACTLY ONE enabled for Phase 1.
+# Do not enable a second module until the active one has been live on paper
+# for 90 days with Sharpe > 1.0 (see phase2 gate below).
+# -----------------------------------------------------------------------------
+strategies:
+  pairs_trading:
+    enabled: true                           # <<< THE ONE ACTIVE STRATEGY
+    sector_scoped: true                     # Engle-Granger within sectors only
+    engle_granger_pvalue: 0.05
+    kalman:
+      delta: 1.0e-4                         # state transition variance scale
+      min_gain: 0.01                        # rebalance if gain drops below
+    max_half_life_days: 5                   # spread half-life filter
+    min_pair_combined_adv_usd: 50_000_000
+    entry_z: 2.0
+    exit_z: 1.5                             # exit at 1.5 sigma...
+    max_holding_days: 10                    # ...or after 10 days, first wins
+    hedge_rebalance_bars: 5
+    expected_holding_days: 5                # used by the risk-engine time stop
+
+  momentum_fscore:
+    enabled: false                          # DISABLED until Phase 1 proves out
+    lookback_days: 90
+    universe_top_n: 500
+    long_min_fscore: 7                      # F-Score > 6
+    short_max_fscore: 2                     # F-Score < 3
+    short_max_sector_breadth: 0.40
+    require_sector_confirmation: true
+    portfolio_size_min: 5
+    portfolio_size_max: 10
+    expected_holding_days: 20
+
+  # Phase 2 modules — hard-disabled. Do not toggle before the phase2 gate.
+  mean_reversion:
+    enabled: false
+  ml_factor_combiner:
+    enabled: false                          # XGBoost/ElasticNet only, and only
+                                            # after passing backtest.ml_gate
+  moonshot_scanner:
+    enabled: false                          # Isolation Forest, max 0.5% heat,
+                                            # segregated reporting
+
+phase2_gate:
+  min_paper_days: 90
+  min_paper_sharpe: 1.0
+
+# -----------------------------------------------------------------------------
+# Risk engine — FROZEN AT STARTUP. The process cannot loosen these.
+# -----------------------------------------------------------------------------
+risk:
+  liquidity_guard:
+    max_spread_bps: 5.0                     # veto if real-time spread wider
+    min_adv_usd: 20_000_000                 # veto if ADV below
+
+  cost_filter:
+    min_edge_to_friction: 3.0               # expected edge must be >= 3x
+                                            # all-in round-trip friction
+
+  sizing:
+    method: half_kelly
+    max_heat_per_position: 0.02             # 2% portfolio heat cap
+    vol_target_annual: 0.10                 # 10% annualized portfolio vol
+    vol_ceiling_annual: 0.12                # realized vol above this...
+    vol_breach_scale_down: 0.20             # ...scale ALL positions down 20%
+
+  stops:
+    atr_period: 14
+    atr_multiple: 2.5                       # ATR(14) * 2.5 trailing stop
+    time_stop_multiple: 2.0                 # close if open > 2x expected
+                                            # holding period with no profit
+
+  kill_switches:
+    daily_drawdown_liquidate: 0.06          # >6% daily DD → liquidate all,
+                                            # require manual reset
+    consecutive_losers: 4                   # 4 losers in a row...
+    loser_size_reduction: 0.50              # ...halve size...
+    loser_cooldown_hours: 48                # ...for 48 hours
+    max_abs_beta_drift: 0.30                # |beta drift| > 0.3 → halt until
+                                            # recalibrated
+
+# -----------------------------------------------------------------------------
+# Broker (Alpaca paper). Credentials live in .env — NEVER here.
+# -----------------------------------------------------------------------------
+broker:
+  provider: alpaca
+  mode: paper                               # 'live' is not supported in v1
+  env_file: .env
+
+dashboard:
+  host: 127.0.0.1
+  port: 8501
+  log_tail_lines: 200

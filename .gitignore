@@ -1,0 +1,22 @@
+# Secrets — never commit broker credentials
+.env
+
+# Data artifacts
+data/*.db
+data/*.db-journal
+data/parquet/*.parquet
+logs/*.jsonl
+logs/*.log
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+logs/*.out
